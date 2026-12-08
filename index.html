@@ -102,6 +102,10 @@ ul.notes{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
 .chip{display:inline-block;border:1px solid var(--line);border-radius:6px;padding:1px 7px;font-size:12px;margin:2px}
 .chip.own{border-color:var(--good);color:var(--good)}
 @media (prefers-reduced-motion:no-preference){.card{transition:transform .12s}.card:hover{transform:translateY(-2px)}}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:10px;font-weight:600;font-size:14px;z-index:80;box-shadow:0 8px 24px rgba(0,0,0,.3);max-width:calc(100% - 32px)}
+.toast button{margin-left:10px;background:none;border:1px solid currentColor;color:inherit;border-radius:8px;padding:3px 10px;font:inherit;cursor:pointer}
+.witem{display:flex;flex-direction:column;gap:6px}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -112,6 +116,7 @@ ul.notes{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
     <button data-v="collection">My Collection</button>
     <button data-v="builder">Build a Deck</button>
     <button data-v="decks">Saved Decks</button>
+    <button data-v="wish">Wishlist</button>
   </nav>
 </div></header>
 
@@ -127,6 +132,7 @@ ul.notes{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
         <button class="btn" id="analyzeBtn">Analyze deck</button>
         <button class="btn ghost" id="sampleBtn">Load example deck</button>
         <button class="btn ghost" id="saveDeckBtn" disabled>Save deck</button>
+        <button class="btn ghost" id="deckClear">Clear</button>
       </div>
       <div class="status" id="deckStatus"></div>
     </div>
@@ -187,6 +193,7 @@ ul.notes{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
       <span class="muted">or</span>
       <input id="bCmdName" placeholder="Type a commander name" style="min-width:200px">
       <label class="row" style="gap:6px"><input type="checkbox" id="bFillBuy"> Fill gaps with cards to buy</label>
+      <label class="row" style="gap:6px"><span class="label">Bracket</span><select id="bBracket"><option value="">Any</option><option value="1">1 · Exhibition</option><option value="2">2 · Core (no Game Changers)</option><option value="3">3 · Upgraded (up to 3 Game Changers)</option><option value="4">4 · Optimized</option><option value="5">5 · cEDH</option></select></label>
       <button class="btn" id="buildBtn">Build deck</button>
     </div>
     <div class="status" id="bStatus"></div>
@@ -197,6 +204,14 @@ ul.notes{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
 <!-- SAVED -->
 <section id="v-decks" class="stack" hidden>
   <div class="panel"><h2>Saved decks</h2><div id="deckList" style="margin-top:8px" class="muted">No saved decks yet. Analyze a deck and press Save deck.</div></div>
+</section>
+<!-- WISHLIST -->
+<section id="v-wish" class="stack" hidden>
+  <div class="panel stack"><div class="row" style="justify-content:space-between"><h2>Wishlist</h2><span class="price" id="wishTotal"></span></div>
+  <p class="muted" style="margin:0">Cards you want to buy. Prices are live from Scryfall (TCGplayer market). Add cards from the Cards to buy lists, or type a name.</p>
+  <div class="row"><input id="wishAdd" placeholder="Add a card by name" style="flex:1;min-width:200px"><button class="btn" id="wishAddBtn">Add</button></div>
+  <div class="status" id="wishStatus"></div>
+  <div class="cards" id="wishGrid"></div></div>
 </section>
 </main>
 
@@ -464,10 +479,11 @@ let lastReport = null;
 $("#nav").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; show(b.dataset.v); });
 function show(v){
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
-  ["doctor","collection","builder","decks"].forEach(x => $("#v-" + x).hidden = x !== v);
+  ["doctor","collection","builder","decks","wish"].forEach(x => $("#v-" + x).hidden = x !== v);
   if (v === "collection") renderCollection();
   if (v === "builder") fillBuilderCmds();
   if (v === "decks") renderDecks();
+  if (v === "wish") renderWish();
 }
 
 /* ---------- card tiles & modal ---------- */
@@ -609,7 +625,19 @@ async function analyzeFromText(){
   } catch (e) { st.innerHTML = `<span class="err">Couldn't reach Scryfall (${esc(e.message)}). Check your internet connection and try again.</span>`; }
 }
 function mergeQty(list){ const m = new Map(); list.forEach(c => { const k = key(c.name); const o = m.get(k); if (o) o.qty += c.qty; else m.set(k, {name:c.name, qty:c.qty}); }); return [...m.values()]; }
-function isCommanderable(c){ return c && ((/Legendary/.test(c.type) && /Creature/.test(c.type)) || /can be your commander/i.test(c.oracle)); }
+function pairValid(a, b){
+  const kw = c => (c.kw || []).map(x => x.toLowerCase()), o = c => c.oracle || "";
+  const plain = c => /(^|\n)Partner(\s*\(|$|\n)/m.test(o(c)) && !/Partner with/.test(o(c));
+  if (plain(a) && plain(b)) return true;
+  if (new RegExp("Partner with " + b.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).test(o(a))) return true;
+  if (kw(a).includes("friends forever") && kw(b).includes("friends forever")) return true;
+  const bg = (x, y) => /Choose a Background/i.test(o(x)) && /Background/.test(y.fullType);
+  if (bg(a, b) || bg(b, a)) return true;
+  const dr = (x, y) => /Doctor's companion/i.test(o(x)) && /Time Lord Doctor/.test(y.fullType);
+  if (dr(a, b) || dr(b, a)) return true;
+  return false;
+}
+function isCommanderable(c){ return c && ((/Legendary/.test(c.type) && /Creature/.test(c.type)) || /Background/.test(c.fullType || "") || /can be your commander/i.test(c.oracle)); }
 function fillCmdSelects(){
   const all = current.commanders.concat(current.cards.map(c => c.name)).map(C).filter(isCommanderable);
   const uniq = [...new Map(all.map(c => [c.name, c])).values()];
@@ -651,6 +679,7 @@ function analyze(cmds, deck, ci){
   const good = [], bad = [];
   let score = 100;
   if (!cmds.length) { bad.push("No commander found. Pick one in the Commander box."); score -= 20; }
+  if (cmds.length === 2) { const pairOk = pairValid(cmds[0], cmds[1]); if (!pairOk) { bad.push(`${cmds[0].name} and ${cmds[1].name} can't be commanders together. Two commanders need Partner, Partner with, Friends forever, Choose a Background + a Background, or Doctor's companion + a Doctor.`); score -= 15; } }
   if (total !== 100) { bad.push(`The deck has ${total} cards including the commander. Commander decks need exactly 100.`); score -= 8; }
   if (illegal.length) { bad.push(`Not legal in Commander: ${illegal.join(", ")}.`); score -= Math.min(20, illegal.length * 5); }
   if (offColor.length) { bad.push(`Outside your commander's colors: ${offColor.join(", ")}.`); score -= Math.min(20, offColor.length * 4); }
@@ -788,7 +817,7 @@ function renderOwn(o){
 function renderBuy(b){
   const cost = b.swaps.reduce((s, x) => s + (x.add.card.usd || 0), 0);
   return `<div class="stack"><p class="muted" style="margin:0">Cards you don't own${b.budget > 0 ? `, up to ${money(b.budget)} each` : ""}. Prices are from Scryfall (TCGplayer market). Buying will come later; for now this is a shopping list.</p>
-    ${b.swaps.length ? `<div><div class="row" style="justify-content:space-between"><h3>Recommended swaps</h3><span class="price">Total ${money(cost)}</span></div>${b.swaps.map(s => swapRow(s, false)).join("")}</div>` : ""}
+    ${b.swaps.length ? `<div><div class="row" style="justify-content:space-between"><h3>Recommended swaps</h3><span class="row" style="gap:8px"><span class="price">Total ${money(cost)}</span><button class="btn small" id="upWish">Add to wishlist</button></span></div>${b.swaps.map(s => swapRow(s, false)).join("")}</div>` : ""}
     ${b.sections.map(s => `<div class="group"><div class="label">${esc(s.label)}</div><div class="cards">${s.picks.map(x => tile(x.card, 1, money(x.card.usd))).join("")}</div></div>`).join("") || "<p>No cards found under this budget. Try raising it.</p>"}</div>`;
 }
 function renderCombo(r){
@@ -797,6 +826,39 @@ function renderCombo(r){
     <div><h3>Combos already in your deck</h3>${r.included.length ? r.included.map(c => row(c, false)).join("") : '<p class="muted">None found.</p>'}</div>
     <div><h3>Combos you're one card away from</h3>${r.almost.length ? r.almost.slice(0, 12).map(c => row(c, true)).join("") : '<p class="muted">None found.</p>'}</div></div>`;
 }
+
+/* ---------- toast with undo ---------- */
+let toastT;
+function toast(msg, undo){ let t = $("#toast"); if (!t) { t = document.createElement("div"); t.id = "toast"; t.className = "toast"; t.setAttribute("role", "status"); document.body.appendChild(t); }
+  t.textContent = msg; if (undo) { const u = document.createElement("button"); u.textContent = "Undo"; u.onclick = () => { t.hidden = true; undo(); }; t.append(" ", u); }
+  t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, undo ? 7000 : 2600); }
+$("#deckClear").onclick = () => { const old = $("#deckText").value; if (!old.trim()) return; clearDoctor(); toast("Deck Doctor cleared", () => { $("#deckText").value = old; }); };
+function clearDoctor(){ $("#deckText").value = ""; current = null; lastReport = null; upState = null; $("#report").innerHTML = ""; $("#report").hidden = true; $("#cmdShow").innerHTML = ""; $("#deckStatus").textContent = ""; $("#saveDeckBtn").disabled = true; }
+
+/* ---------- wishlist ---------- */
+async function addToWish(names){
+  const w = await sget("wish", []) || []; const have = new Set(w.map(x => key(x.name))); let n = 0;
+  names.forEach(nm => { if (!have.has(key(nm))) { w.push({name: nm, added: Date.now()}); have.add(key(nm)); n++; } });
+  await sset("wish", w); toast(n ? `Added ${n} card${n > 1 ? "s" : ""} to your wishlist` : "Already on your wishlist");
+}
+async function renderWish(){
+  const w = await sget("wish", []) || []; const st = $("#wishStatus");
+  if (!w.length) { $("#wishGrid").innerHTML = ""; $("#wishTotal").textContent = ""; st.textContent = "Your wishlist is empty."; return; }
+  st.textContent = "Getting live prices…";
+  try { await resolveNames(w.map(x => x.name)); await flushCache(); st.textContent = ""; } catch { st.textContent = "Couldn't refresh prices. Showing saved ones."; }
+  const total = w.reduce((s, x) => s + ((C(x.name) || {}).usd || 0), 0);
+  $("#wishTotal").textContent = "Total " + money(total);
+  $("#wishGrid").innerHTML = w.map((x, i) => { const c = C(x.name); const own = colKeys.has(key(x.name));
+    return `<div class="witem">${c ? tile(c, 1, money(c.usd)) : `<div class="card"><div class="ph">${esc(x.name)}</div></div>`}
+    <div class="row" style="gap:6px">${c && c.buy ? `<a href="${esc(c.buy)}" target="_blank" rel="noopener">Buy</a>` : ""}${own ? '<span class="pill good">You own it</span>' : ""}<button class="btn ghost small" data-wrm="${i}">Remove</button></div></div>`; }).join("");
+}
+$("#wishGrid").addEventListener("click", async e => { const b = e.target.closest("[data-wrm]"); if (!b) return; const w = await sget("wish", []) || []; const i = +b.dataset.wrm; const gone = w.splice(i, 1)[0]; await sset("wish", w); renderWish();
+  toast(`Removed ${gone.name}`, async () => { const w2 = await sget("wish", []) || []; w2.splice(Math.min(i, w2.length), 0, gone); await sset("wish", w2); renderWish(); }); });
+$("#wishAddBtn").onclick = async () => { const n = $("#wishAdd").value.trim(); if (!n) return; const st = $("#wishStatus");
+  try { const c = norm(await sf("/cards/named?fuzzy=" + encodeURIComponent(n))); putCache(c); await flushCache(); await addToWish([c.name]); $("#wishAdd").value = ""; renderWish(); }
+  catch (e) { st.innerHTML = `<span class="err">${e.status === 404 ? "No card found with that name." : "Couldn't reach Scryfall."}</span>`; } };
+$("#wishAdd").addEventListener("keydown", e => { if (e.key === "Enter") $("#wishAddBtn").click(); });
+document.addEventListener("click", e => { const b = e.target.closest("#upWish"); if (!b || !upState || !upState.buy) return; addToWish(upState.buy.swaps.map(s => s.add.card.name)); });
 
 /* ---------- saving decks ---------- */
 $("#saveDeckBtn").onclick = async () => {
@@ -823,7 +885,9 @@ async function renderDecks(){
     const b = e.target.closest("button"); if (!b) return; const ds = await sget("decks", []);
     if (b.dataset.open != null){ const d = ds[+b.dataset.open]; $("#deckText").value = deckToText(d); current = {name: d.name, text: $("#deckText").value, commanders: d.commanders, cards: d.cards}; show("doctor"); analyzeFromText(); }
     if (b.dataset.copy != null){ const t = deckToText(ds[+b.dataset.copy]); copyText(t, b); }
-    if (b.dataset.del != null){ if (b.dataset.armed){ ds.splice(+b.dataset.del, 1); await sset("decks", ds); renderDecks(); } else { b.dataset.armed = 1; b.textContent = "Tap again to delete"; } }
+    if (b.dataset.del != null){ const i = +b.dataset.del; const gone = ds.splice(i, 1)[0]; await sset("decks", ds); renderDecks();
+      if (current && current.name === gone.name) clearDoctor();
+      toast(`Deleted "${gone.name}"`, async () => { const d2 = await sget("decks", []); d2.splice(Math.min(i, d2.length), 0, gone); await sset("decks", d2); renderDecks(); }); }
   };
 }
 function copyText(t, b){
@@ -869,11 +933,11 @@ $("#clearColBtn").onclick = () => $("#clearConfirm").hidden = false;
 $("#clearNo").onclick = () => $("#clearConfirm").hidden = true;
 $("#clearYes").onclick = async () => { collection = []; await saveCollection(); $("#clearConfirm").hidden = true; renderCollection(); };
 $("#exportBtn").onclick = async () => {
-  const data = JSON.stringify({app:"commander-forge", v:1, collection, decks: await sget("decks", [])});
+  const data = JSON.stringify({app:"commander-forge", v:1, collection, decks: await sget("decks", []), wish: await sget("wish", [])});
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([data], {type:"application/json"})); a.download = "commander-forge-backup.json"; a.click();
 };
 $("#restoreFile").onchange = e => { const f = e.target.files[0]; if (!f) return; const r = new FileReader(); r.onload = async () => {
-  try { const j = JSON.parse(r.result); collection = j.collection || []; await saveCollection(); await sset("decks", j.decks || []);
+  try { const j = JSON.parse(r.result); collection = j.collection || []; await saveCollection(); await sset("decks", j.decks || []); if (j.wish) await sset("wish", j.wish);
     $("#colStatus").textContent = "Restoring… looking up cards."; await resolveNames(collection.map(c => c.name)); $("#colStatus").textContent = "Backup restored."; renderCollection(); }
   catch { $("#colStatus").innerHTML = '<span class="err">That file is not a Commander Forge backup.</span>'; } }; r.readAsText(f); };
 
@@ -886,7 +950,7 @@ function fillBuilderCmds(){
 $("#buildBtn").onclick = buildDeck;
 async function buildDeck(){
   const st = $("#bStatus"); const out = $("#bOut");
-  let name = $("#bCmdName").value.trim() || $("#bCmd").value;
+  let name = ($("#bCmdName").value.trim() || $("#bCmd").value).replace(/[\u2018\u2019\u02bc]/g, "'");
   if (!name) { st.innerHTML = '<span class="err">Choose or type a commander first.</span>'; return; }
   if (!collection.length && !$("#bFillBuy").checked) { st.innerHTML = '<span class="err">Your collection is empty. Add cards in My Collection, or tick "Fill gaps with cards to buy".</span>'; return; }
   st.textContent = "Building…";
@@ -894,6 +958,9 @@ async function buildDeck(){
     if (!C(name)) { const c = await sf("/cards/named?fuzzy=" + encodeURIComponent(name)); putCache(norm(c)); cache[key(name)] = norm(c); }
     const cmd = C(name);
     if (!isCommanderable(cmd)) { st.innerHTML = `<span class="err">${esc(cmd.name)} can't be a commander.</span>`; return; }
+    if (cmd.legal === "banned" || cmd.legal === "not_legal") { st.innerHTML = `<span class="err">${esc(cmd.name)} is ${cmd.legal === "banned" ? "banned" : "not legal"} in Commander (live from Scryfall).</span>`; return; }
+    const tB = +$("#bBracket").value || 0; const gcMax = tB === 0 || tB >= 4 ? 99 : tB === 3 ? 3 : 0; let gcN = cmd.gc ? 1 : 0;
+    if (cmd.gc && gcMax < 1) { st.innerHTML = `<span class="err">${esc(cmd.name)} is a Game Changer, so you can't build it at Bracket ${tB}. Choose Bracket 3 or higher.</span>`; return; }
     const ci = cmd.ci; const themes = commanderThemes([cmd]);
     let pool = collection.map(c => C(c.name)).filter(c => c && c.name !== cmd.name && c.legal === "legal" && inIdentity(c, ci) && !BASICS.has(key(c.name)));
     const fromBuy = new Set();
@@ -908,7 +975,7 @@ async function buildDeck(){
     }
     const pick = []; const used = new Set([cmd.name]);
     const counts = {lands:0, ramp:0, draw:0, removal:0, wipe:0, tutor:0};
-    const add = c => { pick.push(c); used.add(c.name); if (isLand(c)) counts.lands++; roles(c).forEach(r => counts[r]++); };
+    const add = c => { if (c.gc) { if (gcN >= gcMax) return; gcN++; } pick.push(c); used.add(c.name); if (isLand(c)) counts.lands++; roles(c).forEach(r => counts[r]++); };
     const owned = c => fromBuy.has(c.name) ? -12 : 0; // prefer owned cards
     const spells = pool.filter(c => !isLand(c));
     const fill = (role, n) => spells.filter(c => !used.has(c.name) && R[role](c)).map(c => ({c, s: popScore(c) + 14 * themeHits(c, themes).length - Math.max(0, c.cmc - 4) * 3 + owned(c)})).sort((a, b) => b.s - a.s).slice(0, n).forEach(x => add(x.c));
@@ -931,20 +998,111 @@ async function buildDeck(){
     const buyList = pick.filter(c => fromBuy.has(c.name));
     const buyCost = buyList.reduce((s, c) => s + (c.usd || 0), 0);
     const deckObj = {name: cmd.name + " (built)", commanders: [cmd.name], cards};
+    const gcList = pick.filter(c => c.gc).map(c => c.name).concat(cmd.gc ? [cmd.name] : []);
+    const estB = gcList.length > 3 ? 4 : gcList.length ? 3 : 2;
     const total = cards.reduce((s, c) => s + c.qty, 0) + 1;
     st.innerHTML = `Built ${total} cards: ${pick.length - buyList.length} from your collection${buyList.length ? `, ${buyList.length} to buy (${money(buyCost)})` : ""}, ${basics.reduce((s, b) => s + b.qty, 0)} basic lands.` + (pool.length < 40 ? ` <span class="err">Your collection has few cards in these colors, so there are a lot of basic lands. Tick "Fill gaps with cards to buy" for a fuller deck.</span>` : "");
-    out.innerHTML = `<div class="panel stack"><div class="row" style="justify-content:space-between"><h2>${esc(cmd.name)}</h2><div class="row" style="gap:6px"><button class="btn" id="bOpen">Get opinion and upgrades</button><button class="btn ghost" id="bCopy">Copy list</button><button class="btn ghost" id="bSave">Save deck</button></div></div>
+    out.innerHTML = `<div class="panel stack"><div class="row" style="justify-content:space-between"><h2>${esc(cmd.name)}</h2><div class="row" style="gap:6px"><button class="btn" id="bOpen">Get opinion and upgrades</button><button class="btn ghost" id="bCopy">Copy list</button><button class="btn ghost" id="bSave">Save deck</button><button class="btn ghost" id="bClear">Delete this build</button></div></div>
       <div class="row" style="align-items:flex-start"><div style="width:170px">${tile(cmd, 1, "Commander")}</div><div class="stack" style="flex:1;min-width:0;gap:6px"><div class="label">Plan</div><div>${themes.length ? esc(themes.map(t => t.label).join(", ")) : "Good stuff: the strongest cards in your colors"}</div>
-      <div class="row" style="gap:8px"><span class="pill">${counts.ramp} ramp</span><span class="pill">${counts.draw} draw</span><span class="pill">${counts.removal} removal</span><span class="pill">${counts.wipe} wipes</span><span class="pill">${counts.lands + basics.reduce((s, b) => s + b.qty, 0)} lands</span></div></div></div>
-      ${buyList.length ? `<div class="group"><div class="label">To buy (${buyList.length}) · ${money(buyCost)}</div><div class="cards">${buyList.map(c => tile(c, 1, money(c.usd))).join("")}</div></div>` : ""}
+      <div class="row" style="gap:8px"><span class="pill">${counts.ramp} ramp</span><span class="pill">${counts.draw} draw</span><span class="pill">${counts.removal} removal</span><span class="pill">${counts.wipe} wipes</span><span class="pill">${counts.lands + basics.reduce((s, b) => s + b.qty, 0)} lands</span><span class="pill">Bracket ${estB} (estimate)${tB ? " · target " + tB : ""}</span>${gcList.length ? `<span class="pill warn">${gcList.length} Game Changer${gcList.length > 1 ? "s" : ""}</span>` : ""}</div>${tB && tB <= 2 ? '<div class="muted" style="font-size:13px">Game Changers were left out to fit your bracket.</div>' : tB === 3 ? '<div class="muted" style="font-size:13px">At most 3 Game Changers, to fit Bracket 3.</div>' : ""}</div></div>
+      ${buyList.length ? `<div class="group"><div class="row" style="justify-content:space-between"><div class="label">To buy (${buyList.length}) · ${money(buyCost)}</div><button class="btn small" id="bWish">Add to wishlist</button></div><div class="cards">${buyList.map(c => tile(c, 1, money(c.usd))).join("")}</div></div>` : ""}
       <div class="group"><div class="label">From your collection</div><div class="cards">${pick.filter(c => !fromBuy.has(c.name)).sort((a, b) => a.cmc - b.cmc).map(c => tile(c, 1)).join("")}</div></div>
       <div class="group"><div class="label">Basic lands</div><div class="cards">${basics.map(b => tile(C(b.name), b.qty)).join("")}</div></div></div>`;
     $("#bOpen").onclick = () => { $("#deckText").value = deckToText(deckObj); current = null; show("doctor"); analyzeFromText(); window.scrollTo(0, 0); };
     $("#bCopy").onclick = e => copyText(deckToText(deckObj), e.target);
-    $("#bSave").onclick = async e => { const ds = await sget("decks", []); ds.unshift(Object.assign({saved: Date.now(), score: null}, deckObj)); await sset("decks", ds); e.target.textContent = "Saved"; };
+    $("#bClear").onclick = () => { out.innerHTML = ""; st.textContent = ""; toast("Build deleted"); };
+    if ($("#bWish")) $("#bWish").onclick = () => addToWish(buyList.map(c => c.name));
+    $("#bSave").onclick = async e => { const ds = await sget("decks", []); let nm = deckObj.name, k = 2; while (ds.some(d => d.name === nm)) nm = cmd.name + " (built " + k++ + ")"; ds.unshift(Object.assign({saved: Date.now(), score: null}, deckObj, {name: nm})); await sset("decks", ds); e.target.textContent = "Saved"; toast(`Saved "${nm}" to Saved Decks`); };
   } catch (e) { st.innerHTML = `<span class="err">${e.status === 404 ? "No card found with that name." : "Couldn't reach Scryfall (" + esc(e.message) + ")."}</span>`; }
 }
 
+const ITAZURA = `Commander
+1 Itazura, Lingering Wick
+
+Deck
+1 Sol Ring
+1 Arcane Signet
+1 Izzet Signet
+1 Izzet Locket
+1 Fellwar Stone
+1 Mind Stone
+1 Talisman of Creativity
+1 Thought Vessel
+1 Commander's Sphere
+1 Coldsteel Heart
+1 Paradox Haze
+1 Sphinx of the Second Sun
+1 Torbran, Thane of Red Fell
+1 Fiery Emancipation
+1 Dictate of the Twin Gods
+1 Furnace of Rath
+1 Solphim, Mayhem Dominus
+1 City on Fire
+1 Twinflame Tyrant
+1 Spellshock
+1 Manabarbs
+1 Sulfuric Vortex
+1 Ankh of Mishra
+1 Zo-Zu the Punisher
+1 Harsh Mentor
+1 Sensei's Divining Top
+1 Scroll Rack
+1 Brainstorm
+1 Ponder
+1 Preordain
+1 Conch Horn
+1 Rhystic Study
+1 Mystic Remora
+1 Fact or Fiction
+1 Big Score
+1 Unexpected Windfall
+1 Faithless Looting
+1 Thrill of Possibility
+1 Jeska's Will
+1 Mulldrifter
+1 Treasure Cruise
+1 Dig Through Time
+1 Expressive Iteration
+1 Valakut Exploration
+1 Chaos Warp
+1 Counterspell
+1 Arcane Denial
+1 Swan Song
+1 Lightning Bolt
+1 Abrade
+1 Rapid Hybridization
+1 Pongify
+1 Cyclonic Rift
+1 Blasphemous Act
+1 Vandalblast
+1 Evacuation
+1 Lightning Greaves
+1 Swiftfoot Boots
+1 Deflecting Swat
+1 Fierce Guardianship
+1 Comet Storm
+1 Crackle with Power
+1 Banefire
+1 Command Tower
+1 Steam Vents
+1 Spirebluff Canal
+1 Shivan Reef
+1 Sulfur Falls
+1 Izzet Boilerworks
+1 Fiery Islet
+1 Riverglide Path // Lavaglide Pass
+1 Exotic Orchard
+1 Reliquary Tower
+1 Swiftwater Cliffs
+1 Temple of Epiphany
+1 Frostboil Snarl
+1 Training Center
+1 Myriad Landscape
+1 Evolving Wilds
+1 Terramorphic Expanse
+10 Island
+9 Mountain
+`;
 /* ---------- boot ---------- */
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 (async function boot(){
@@ -952,6 +1110,7 @@ if ("serviceWorker" in navigator && location.protocol === "https:") navigator.se
   collection = await sget("collection", []) || [];
   colKeys = new Set(collection.map(c => key(c.name)));
   $("#deckText").value = SAMPLE;
+  if (!(await sget("seeded", false))) { const p = parseList(ITAZURA); const ds = await sget("decks", []) || []; if (!ds.some(d => /^Itazura/.test(d.name))) { ds.push({name: "Itazura, Lingering Wick", commanders: p.commanders, cards: mergeQty(p.cards), saved: Date.now(), score: null}); await sset("decks", ds); } await sset("seeded", true); }
   $("#deckText").placeholder = "Commander\n1 Atraxa, Praetors' Voice\n\nDeck\n1 Sol Ring\n...";
   $("#deckStatus").textContent = "An example deck is loaded. Press Analyze deck, or paste your own list.";
 })();

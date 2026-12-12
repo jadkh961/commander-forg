@@ -316,9 +316,10 @@ async function searchCards(q, max){
 }
 
 /* ---------- parsing ---------- */
+const decodeEnt = t => String(t).replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n)).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16))).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/[\u2018\u2019\u02bc]/g, "'");
 function parseList(text){
   const out = []; let section = "main"; const commanders = [];
-  for (let raw of text.split(/\r?\n/)){
+  for (let raw of decodeEnt(text).split(/\r?\n/)){
     let line = raw.trim();
     if (!line) continue;
     const low = line.toLowerCase().replace(/^\/\/\s*/, "").replace(/[:\s]+$/, "");
@@ -619,7 +620,7 @@ async function analyzeFromText(){
     if (!current.commanders.length){ const leg = current.cards.find(c => isCommanderable(C(c.name))); if (leg) current.commanders = [leg.name]; }
     current.cards = current.cards.filter(c => !current.commanders.map(key).includes(key(c.name)));
     fillCmdSelects();
-    st.innerHTML = missing.length ? `<span class="err">Couldn't find: ${missing.map(esc).join(", ")}. Check the spelling.</span>` : "";
+    st.innerHTML = missing.length ? `<div class="err"><b>Scryfall couldn't find ${missing.length} card${missing.length > 1 ? "s" : ""}:</b> ${missing.map(n => `<a href="https://scryfall.com/search?q=${encodeURIComponent(n)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(", ")}.</div><div class="muted" style="font-size:13px">Tap a name to search for it. These are usually spelling mistakes, digital-only (Arena) cards, or cards printed under a different name. Fix the name in the list and press Analyze again; the rest of the deck is analyzed without them.</div>` : "";
     $("#saveDeckBtn").disabled = false;
     await runReport();
   } catch (e) { st.innerHTML = `<span class="err">Couldn't reach Scryfall (${esc(e.message)}). Check your internet connection and try again.</span>`; }
